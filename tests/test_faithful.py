@@ -275,3 +275,30 @@ def test_transformer_without_positions_is_permutation_invariant() -> None:
         reversed_attention[0, positions.flip(0)],
         atol=1e-6,
     )
+
+
+def test_exact_shapley_coalitions_match_native_forward_and_permutation_average():
+    from itertools import permutations
+    from football_attention.shapley_exact import all_gru_coalitions
+    from football_attention.tasks.shapley_stability import exact_values, sampled_values
+    import numpy as np
+
+    batch, _, vocab, config = faithful_batch()
+    torch.manual_seed(341)
+    model = FaithfulPreShotGRUAttention(vocab, 5, config).eval()
+    one = {k: v[:1].clone() for k, v in batch.items()}
+    one['valid_mask'][0, 0] = True
+    one['continuous'][0, 0] = torch.tensor([.1, .2, .3, .4, .5])
+    pos = one['valid_mask'][0].nonzero().flatten()
+    n = len(pos)
+    direct = []
+    for subset in range(1 << n):
+        mask = torch.zeros_like(one['valid_mask'])
+        mask[0, pos] = torch.tensor([bool(subset & (1 << j)) for j in range(n)])
+        with torch.no_grad():
+            direct.append(model(dict(one, valid_mask=mask)).item())
+    values = all_gru_coalitions(model, one, chunk=2)
+    np.testing.assert_allclose(values, direct, atol=1e-6, rtol=0)
+    orders = np.array(list(permutations(range(n))))
+    steps = np.pad(np.bitwise_or.accumulate(1 << orders, axis=1), ((0, 0), (1, 0)))
+    np.testing.assert_allclose(exact_values(values, n), sampled_values(orders, np.array(direct)[steps]), atol=1e-6, rtol=0)

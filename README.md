@@ -229,3 +229,47 @@ Only this repository directory should be published, not its parent research
 workspace. Review `git status --short` before committing; `.gitignore` excludes
 local data, results, weights, environments and credentials. No software licence
 has been selected yet; the authors should choose one before public release.
+
+## Integrated Gradients numerical validation
+
+IG uses adaptive Simpson integration on the same zero-to-observed event-embedding
+path with an unchanged validity mask. A logarithmic change of integration
+variable resolves the sharp LayerNorm transition near the baseline. Each result
+must satisfy an absolute completeness residual below 1e-4; difficult cases are
+refined in CPU double precision. The historical `steps` argument is retained for
+configuration compatibility and no longer selects a fixed midpoint grid.
+
+Previously cached diagnostics from the 16-step midpoint implementation must be
+recomputed when reproducing the revised manuscript. Predictions and fitted
+checkpoints do not change. The IG tests include exact additive event effects,
+completeness, padding and batch-partition invariance. No private inputs, fitted
+models or result files are included here.
+
+### Reproduce the corrected diagnostics from saved models (v0.3.1)
+
+Install the package from this checkout (`python -m pip install -e '.[test]'`).
+The commands below use the prepared development and holdout sets and the five
+aligned checkpoints. IG also uses the five schedule-matched control checkpoints.
+Run from the repository root and choose a new output directory for each run.
+
+```sh
+python -m football_attention.tasks.review_ig --project-dir local/run \
+    --output local/run/results/review_ig
+python -m football_attention.tasks.shapley_stability --project-dir local/run \
+    --output local/run/results/shapley_stability
+python -m pytest -q
+```
+
+The IG command reads checkpoints directly, recomputes signed event scores and
+writes the ten period-specific bootstrap estimates and the aligned-model deletion
+curves for the revised Table 3 and Figure 2. Existing attribution caches need no
+manual changes. The implementation is `src/football_attention/ig_quadrature.py`.
+The tolerance is 2e-5, with a final per-sequence completeness bound of 1e-4.
+
+The Shapley check also reads the original 64-permutation event scores produced by
+the `explanations` stage. It selects eight sequences per visible-length band
+(3–5, 6–10, 11–15 and 16–19) in each period. It compares the original rankings
+and an independent 512-permutation estimate with exact values from every event
+subset. The seed–sequence results, selection, length-specific summaries and
+input hashes are written into the chosen output directory. Both commands run
+on CPU. Use `--help` to select nondefault paths.

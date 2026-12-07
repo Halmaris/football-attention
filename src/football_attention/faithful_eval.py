@@ -7,6 +7,7 @@ import torch
 from scipy.stats import spearmanr
 from .config import ExperimentConfig
 from .faithful_model import FaithfulModel
+from .ig_quadrature import verified_event_ig
 from .train import move_batch, prediction_metrics, set_seed
 
 
@@ -20,29 +21,11 @@ def integrated_gradients(
     model: FaithfulModel,
     batch: dict[str, torch.Tensor],
     *,
-    steps: int,
+    steps: int | None = None,
 ) -> torch.Tensor:
-    embeddings = model.embed_events(batch).detach()
-    total_gradient = torch.zeros_like(embeddings)
-    for step in range(steps):
-        alpha = (step + 0.5) / steps
-        interpolated = (alpha * embeddings).requires_grad_(True)
-        predictions = model.forward_from_embeddings(
-            interpolated,
-            batch['valid_mask'],
-        )
-        # Explicit output gradients avoid an MPS reduction-backward issue that
-        # can silently drop gradients for some rows in a batched calculation.
-        gradient = torch.autograd.grad(
-            predictions,
-            interpolated,
-            grad_outputs=torch.ones_like(predictions),
-            retain_graph=False,
-            create_graph=False,
-        )[0]
-        total_gradient += gradient.detach()
-    attributions = (embeddings * total_gradient / steps).sum(dim=-1)
-    return attributions.masked_fill(~batch['valid_mask'], 0.0)
+    '''Use validated adaptive IG; steps is retained for old configurations.'''
+    values, _, _ = verified_event_ig(model, batch)
+    return values
 
 
 def gradient_x_input(
@@ -280,11 +263,7 @@ def evaluate_faithfulness(
         with torch.no_grad():
             reference, attention = model(batch, return_attention=True)
             occlusion = event_occlusion_effects(model, batch, reference)
-        ig = integrated_gradients(
-            model,
-            batch,
-            steps=config.integrated_gradients_steps,
-        )
+        ig = integrated_gradients(model, batch)
         valid = batch['valid_mask']
         attention_np = attention.detach().cpu().numpy()
         occlusion_np = occlusion.detach().cpu().numpy()

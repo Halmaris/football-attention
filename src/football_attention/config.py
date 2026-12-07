@@ -39,7 +39,7 @@ class ExperimentConfig:
     alignment_ramp_epochs: int = 5
     alignment_temperature: float = 0.01
     occlusion_samples: int = 3
-    integrated_gradients_steps: int = 16
+    integrated_gradients_steps: int = 16  # Historical checkpoint field. Adaptive IG uses a tolerance.
     deletion_k: tuple[int, ...] = (1, 3, 5)
     min_player_sequences: int = 20
     bootstrap_samples: int = 1000
