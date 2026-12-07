@@ -124,23 +124,27 @@ run and caches: do not replace `data/holdout` or restart training. This workflow
 requires the completed `refit` and `alignment` stages, including the saved
 schedule-matched control checkpoints.
 
-```sh
-football-attention update-holdout --work-dir local/run \
-  --name holdout-2026-09-26 --cutoff 2026-09-26 \
-  --previous-cache local/cache/holdout \
-  --cache-dir local/cache/holdout-2026-09-26
+The manuscript uses one 2026/27 Ekstraklasa holdout with an inclusive cutoff of
+7 December 2026. Starting from the September snapshot, run:
 
-football-attention evaluate-holdout --work-dir local/run \
-  --name holdout-2026-09-26 --device cpu
+```sh
+snapshot=holdout-2026-12-07
+football-attention update-holdout --work-dir local/run \
+  --name "$snapshot" --cutoff 2026-12-07 \
+  --previous-holdout holdout-2026-09-26 \
+  --previous-cache local/cache/holdout-2026-09-26 --cache-dir "local/cache/$snapshot"
+
+football-attention evaluate-holdout --work-dir local/run --name "$snapshot" \
+  --device cpu --stages holdout alignment explanations recency summaries
 ```
 
-The dates above illustrate the snapshot used in the latest evaluation; choose
-your own explicit cutoff. The downloader selects available, scored matches up
-to that date and freezes the selected IDs. It copies earlier cached resources
-without changing them, downloads only missing resources, and resumes the same
-selection after an interruption. Add `--prepare-only` if the new cache is already
-complete. For another extension, also set `--previous-holdout` to the previous
-snapshot's name and point `--previous-cache` to its cache.
+December added 72 matches and 2,145 eligible sequences to the September
+snapshot (78 matches and 2,239 sequences). Check for **150 matches and 4,384
+eligible sequences** in `local/run/data/holdout-2026-12-07/extension_manifest.json`.
+If starting from the initial `data/holdout`, use `--previous-holdout holdout`
+and its corresponding cache. The downloader freezes the available scored match
+IDs through the cutoff and resumes interrupted downloads. Use `--prepare-only`
+for a complete local cache.
 
 Preparation checks event IDs, xG range, complete event/lineup coverage and temporal
 separation from development. It preserves old sequence IDs and contents, applies
@@ -158,7 +162,9 @@ and plots reuse those predictions alongside the new holdout.
 
 Use `evaluate-holdout --name <name> --dry-run` to inspect the commands, or
 `--stages ...` to resume selected stages in dependency order. Bootstrap uses
-10,000 replicates and Shapley uses 64 antithetic permutations by default.
+10,000 replicates. The explanations stage computes a 64-permutation Shapley
+comparison. For the manuscript's Table 3 Shapley rows and Figure 2, complete
+the exact calculation below before rendering the figures.
 New outputs are written only to `local/run/results/<name>/`; the final marker is
 `reevaluation_complete.json`. Input/checkpoint hashes, evaluation settings and
 software versions prevent reuse of stale results. Do not use the regular `run`
@@ -276,18 +282,30 @@ on CPU. Use `--help` to select nondefault paths.
 
 ### Reproduce the full-cohort Shapley analysis
 
-After the aligned checkpoints and both evaluation datasets are available, run
-the following commands from the repository root:
+After the named holdout evaluation above, run from the repository root:
 
 ```sh
-python scripts/full_shapley.py --project-dir local/run --output local/run/results/shapley_exact
-python -m football_attention.plots --work-dir local/run
+snapshot=holdout-2026-12-07
+python scripts/full_shapley.py --project-dir local/run \
+  --prepared development "$snapshot" \
+  --output "local/run/results/$snapshot/shapley_exact"
+python -m football_attention.plots --work-dir local/run \
+  --holdout-name "$snapshot" --require-exact
 ```
 
-The first command evaluates every event subset on both complete cohorts for each
-saved aligned checkpoint. It writes the three Table 3 comparisons per period
-to `table3_shapley.csv` and the holdout deletion curve to `figure2_shapley.csv`.
-Use a fresh output directory. With both `results/review_ig` and
-`results/shapley_exact` present the summary plot includes the validated IG and
-exact Shapley curves. Earlier outputs are labelled permutation Shapley when
-the exact values are unavailable.
+The first command evaluates every event subset for the five saved aligned GRUs
+on the development test and the selected holdout. Use an empty output directory.
+Read the three Table 3 Shapley estimates and paired intervals per period from
+`shapley_exact/table3_shapley.csv`. The updated Figure 2 is
+`local/run/results/holdout-2026-12-07/figures/summary.pdf`.
+
+Panel (a) uses the per-sequence predictions and the manuscript's paired match
+and seed bootstrap (10,000 replicates). Panel (b) uses per-sequence deletion
+scores for the same holdout and checkpoints. The explanations stage computes
+adaptive-quadrature IG. To rerun the standalone IG audit, supply
+`--prepared development "$snapshot"` and
+`--output "local/run/results/$snapshot/review_ig"` to
+`python -m football_attention.tasks.review_ig --project-dir local/run`.
+The plot reads that audit if available. It checks match and sequence identifiers
+for every seed, method and deletion budget. The publication command requires
+exact Shapley scores and fails if they are missing.

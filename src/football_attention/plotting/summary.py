@@ -1,9 +1,71 @@
+import json
 from pathlib import Path
 import matplotlib.pyplot as plt
 from matplotlib.container import ErrorbarContainer
 from matplotlib.legend_handler import HandlerErrorbar
 import numpy as np
 import pandas as pd
+
+
+from ..bootstrap import seed_match_bootstrap_mean
+
+
+KEYS = ['match_id', 'shot_seq_id']
+BUDGETS = (1, 3, 5)
+
+
+def cohort_index(path, *, development=False):
+    filters = [('split', '=', 'test')] if development else None
+    ids = pd.read_parquet(path, columns=KEYS, filters=filters)
+    index = pd.MultiIndex.from_frame(ids).sort_values()
+    if ids.empty or ids.isna().any().any() or not ids.shot_seq_id.is_unique:
+        raise ValueError(f'Invalid sequence identifiers in {path}')
+    return index
+
+
+def require_cohort(rows, expected, label):
+    observed = pd.MultiIndex.from_frame(rows[KEYS]).sort_values()
+    if not observed.equals(expected):
+        raise ValueError(f'{label}: sequence IDs differ from the selected cohort')
+
+
+def prediction_contrasts(folder, expected, models, seeds, bootstrap_seed, filename):
+    predictions = pd.read_parquet(folder / filename)
+    reference = predictions.loc[predictions.model_type.eq('gradient_boosting')]
+    require_cohort(reference, expected, 'Full-buildup predictions')
+    reference = reference.set_index(KEYS)
+    rows = []
+    for model in models:
+        group = predictions.loc[predictions.model_type.eq(model)].copy()
+        expected_seeds = {-1} if model == 'gradient_boosting_last_event' else set(seeds)
+        if set(group.seed) != expected_seeds:
+            raise ValueError(f'Unexpected prediction seeds for {model}')
+        for seed, part in group.groupby('seed'):
+            require_cohort(part, expected, f'{model}, seed {seed}')
+        paired = group.join(reference[['prediction', 'target_xg']], on=KEYS,
+                            rsuffix='_reference', validate='many_to_one')
+        if not np.allclose(paired.target_xg, paired.target_xg_reference, atol=1e-8, rtol=0):
+            raise ValueError(f'Inconsistent targets for {model}')
+        paired['difference'] = ((paired.target_xg - paired.prediction) ** 2
+                                - (paired.target_xg - paired.prediction_reference) ** 2)
+        if not np.isfinite(paired.difference).all():
+            raise ValueError(f'Nonfinite paired errors for {model}')
+        rows.append(dict(model_type=model, **seed_match_bootstrap_mean(paired, seed=bootstrap_seed)))
+    return pd.DataFrame(rows).set_index('model_type')
+
+
+def deletion_curve(rows, expected, seeds, label):
+    groups = rows.groupby(['seed', 'k'])
+    if set(groups.groups) != {(s, k) for s in seeds for k in BUDGETS}:
+        raise ValueError(f'{label}: incomplete or unexpected seeds or deletion budgets')
+    for (seed, k), group in groups:
+        require_cohort(group, expected, f'{label}, seed {seed}, k={k}')
+    if 'delta_mse' not in rows:
+        rows = rows.assign(delta_mse=(rows.target_xg - rows.deleted_prediction) ** 2
+                                     - (rows.target_xg - rows.base_prediction) ** 2)
+    if not np.isfinite(rows.delta_mse).all():
+        raise ValueError(f'{label}: nonfinite deletion damage')
+    return rows.groupby(['seed', 'k']).delta_mse.mean().groupby('k').mean()
 
 
 def build_summary_figure(
@@ -17,6 +79,8 @@ def build_summary_figure(
     explanation_results_name: str = (
         'results/explanations'
     ),
+    holdout_name: str = 'holdout',
+    require_exact: bool = False,
     ig_results_name: str = 'results/review_ig',
     shapley_results_name: str = 'results/shapley_exact',
 ) -> None:
@@ -37,65 +101,53 @@ def build_summary_figure(
         'Predictive\nGRU attention',
         'DeepSets',
     ]
-    development = (
-        pd.read_csv(
-            project
-            / frozen_results_name
-            / 'test_mse_vs_gradient_boosting_bootstrap.csv'
-        )
-        .set_index('model_type')
-    )
-    holdout = (
-        pd.read_csv(
-            project
-            / external_results_name
-            / 'prediction_differences_bootstrap.csv'
-        )
-        .query("model_right == 'gradient_boosting' and scope == 'all'")
-        .set_index('model_left')
-    )
-    # Older result tables predate the final-event-only control.
-    final_event = model_types[0]
-    if (final_event in development.index) != (final_event in holdout.index):
-        raise ValueError('Final-event control available in only one evaluation period')
-    if final_event not in development.index:
+    frozen = project / frozen_results_name
+    seeds = json.loads((frozen / 'frozen_protocol.json').read_text())['seeds']
+    historical = cohort_index(project / 'data/development/sequences_raw.parquet', development=True)
+    expected = cohort_index(project / 'data' / holdout_name / 'sequences_raw.parquet')
+    external = project / external_results_name
+    files = [frozen / 'test_predictions.parquet', external / 'predictions.parquet']
+    has_final = [model_types[0] in pd.read_parquet(f, columns=['model_type']).model_type.unique()
+                 for f in files]
+    if has_final[0] != has_final[1] or (require_exact and not has_final[0]):
+        raise ValueError('Missing final-event boosting control')
+    if not has_final[0]:
         model_types, model_labels = model_types[1:], model_labels[1:]
-    development = development.loc[model_types]
-    holdout = holdout.loc[model_types]
-    deletion = pd.read_csv(
-        project
-        / explanation_results_name
-        / 'frozen_holdout'
-        / 'deletion_summary_by_seed.csv'
-    )
-    deletion = (
-        deletion.groupby(['method', 'k'], as_index=False)['delta_mse']
-        .mean()
-        .pivot(index='k', columns='method', values='delta_mse')
-    )
-    ig_file = project / ig_results_name / 'ig_deletion_by_seed.csv'
-    shapley_file = project / shapley_results_name / 'figure2_shapley.csv'
-    deletion_k = np.array([1, 3, 5])
+    development = prediction_contrasts(frozen, historical, model_types, seeds, 2027, files[0].name)
+    holdout = prediction_contrasts(external, expected, model_types, seeds, 2037, files[1].name)
+    base = pd.read_parquet(project / explanation_results_name / 'frozen_holdout/deletion_predictions.parquet')
+    period = 'frozen_holdout'
+    aligned = 'gru_attention_faithful'
+    if set(base.dataset) != {period} or set(base.model_type) != {aligned}:
+        raise ValueError('Expected frozen-holdout deletion scores for the aligned GRU')
+    exact = project / shapley_results_name
+    ig = project / ig_results_name
+    deletion_k = np.array(BUDGETS)
     methods = [
         ('attention', 'Attention', 'o', '#4e79a7'),
         ('recency', 'Recency', 's', '#f28e2b'),
         ('gradient_x_input', r'Gradient $\times$ input', '^', '#59a14f'),
     ]
-    if shapley_file.exists():
-        exact = pd.read_csv(shapley_file).set_index('k')
-        if not exact.index.is_unique or set(exact.index) != set(deletion_k):
-            raise ValueError('Expected exact Shapley deletion scores for k = 1, 3, 5')
-        deletion['exact_shapley'] = exact.delta_mse
-        methods.append(('exact_shapley', 'Exact Shapley', 'D', '#116637'))
+    if require_exact or exact.exists():
+        shapley_method = ('exact_shapley', 'Exact Shapley', 'D', '#116637')
     else:
-        methods.append(('permutation_shapley', 'Permutation Shapley', 'D', '#e15759'))
-    if ig_file.exists():
-        ig = pd.read_csv(ig_file)
-        deletion['integrated_gradients'] = (
-            ig.loc[ig.dataset.eq('frozen_holdout')].groupby('k').delta_mse.mean()
-        )
-        methods.append(('integrated_gradients', 'Integrated gradients', 'v', '#1F3A93'))
-    methods.append(('random', 'Random', 'x', '#606060'))
+        shapley_method = ('permutation_shapley', 'Permutation Shapley', 'D', '#e15759')
+    methods += [shapley_method, ('integrated_gradients', 'Integrated gradients', 'v', '#1F3A93'),
+                ('random', 'Random', 'x', '#606060')]
+    curves = {}
+    for method, *_ in methods:
+        if method == 'exact_shapley':
+            rows = pd.concat([pd.read_parquet(exact / period / f'seed_{s}/deletion.parquet').assign(seed=s)
+                              for s in seeds])
+        elif method == 'integrated_gradients' and ig.exists():
+            rows = pd.concat([pd.read_parquet(ig / period / aligned / f'seed_{s}/deletion_predictions.parquet')
+                              for s in seeds])
+            if set(rows.method) != {method} or set(rows.model_type) != {aligned}:
+                raise ValueError('Unexpected IG deletion method or checkpoint')
+        else:
+            rows = base.loc[base.method.eq(method)]
+        curves[method] = deletion_curve(rows, expected, seeds, method)
+    deletion = pd.DataFrame(curves)
     scores = deletion.loc[deletion_k, [method for method, *_ in methods]]
     if not np.isfinite(scores.to_numpy()).all():
         raise ValueError('The deletion results contain missing or nonfinite scores')

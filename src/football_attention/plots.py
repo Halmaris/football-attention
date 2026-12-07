@@ -91,9 +91,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='Plot current locally generated results.')
     parser.add_argument('--work-dir', type=Path, default=Path('local/run'))
     parser.add_argument('--holdout-name', default='holdout')
-    parser.add_argument('--holdout-results-name', default='results/holdout')
-    parser.add_argument('--explanation-results-name', default='results/explanations')
-    parser.add_argument('--output-name', default='results/figures')
+    parser.add_argument('--holdout-results-name')
+    parser.add_argument('--explanation-results-name')
+    parser.add_argument('--require-exact', action='store_true',
+                        help='Require exact Shapley deletion scores and the final-event control for Figure 2.')
+    parser.add_argument('--output-name')
     parser.add_argument('--team')
     parser.add_argument('--players', type=int, nargs='+')
     parser.add_argument('--player-labels', nargs='+')
@@ -108,13 +110,17 @@ def main() -> None:
         parser.error('Provide one label per player')
     root = args.work_dir.resolve()
     final = root / 'results/final'
-    output = root / args.output_name
+    prefix = 'results' if args.holdout_name == 'holdout' else f'results/{args.holdout_name}'
+    external = args.holdout_results_name or f'{prefix}/holdout'
+    output = root / (args.output_name or f'{prefix}/figures')
     output.mkdir(parents=True, exist_ok=True)
     build_summary_figure(root, output / 'summary.pdf',
-                         external_results_name=args.holdout_results_name,
-                         explanation_results_name=args.explanation_results_name)
+                         holdout_name=args.holdout_name, external_results_name=external,
+                         explanation_results_name=args.explanation_results_name or f'{prefix}/explanations',
+                         ig_results_name=f'{prefix}/review_ig', shapley_results_name=f'{prefix}/shapley_exact',
+                         require_exact=args.require_exact)
     build_boosting_figures(root, output, holdout_name=args.holdout_name,
-                          holdout_results_name=args.holdout_results_name)
+                          holdout_results_name=external)
     players = pd.read_csv(final / 'faithful/player_occlusion_report.csv')
     player_responses(players, output / 'player_responses.pdf', args.highlight_player)
     prepared = root / 'data/development'
