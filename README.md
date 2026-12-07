@@ -273,3 +273,21 @@ and an independent 512-permutation estimate with exact values from every event
 subset. The seed–sequence results, selection, length-specific summaries and
 input hashes are written into the chosen output directory. Both commands run
 on CPU. Use `--help` to select nondefault paths.
+
+### Reproduce the full-cohort Shapley analysis
+
+After the aligned checkpoints and both evaluation datasets are available, run
+the following commands from the repository root:
+
+```sh
+python scripts/full_shapley.py --project-dir local/run --output local/run/results/shapley_exact
+python -m football_attention.plots --work-dir local/run
+```
+
+The first command evaluates every event subset on both complete cohorts for each
+saved aligned checkpoint. It writes the three Table 3 comparisons per period
+to `table3_shapley.csv` and the holdout deletion curve to `figure2_shapley.csv`.
+Use a fresh output directory. With both `results/review_ig` and
+`results/shapley_exact` present the summary plot includes the validated IG and
+exact Shapley curves. Earlier outputs are labelled permutation Shapley when
+the exact values are unavailable.
