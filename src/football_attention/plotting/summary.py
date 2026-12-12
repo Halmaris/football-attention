@@ -8,6 +8,7 @@ import pandas as pd
 
 
 from ..bootstrap import seed_match_bootstrap_mean
+from ..prepare import file_hash
 
 
 KEYS = ['match_id', 'shot_seq_id']
@@ -54,7 +55,7 @@ def prediction_contrasts(folder, expected, models, seeds, bootstrap_seed, filena
     return pd.DataFrame(rows).set_index('model_type')
 
 
-def deletion_curve(rows, expected, seeds, label):
+def deletion_curve(rows, expected, seeds, label, lengths=None):
     groups = rows.groupby(['seed', 'k'])
     if set(groups.groups) != {(s, k) for s in seeds for k in BUDGETS}:
         raise ValueError(f'{label}: incomplete or unexpected seeds or deletion budgets')
@@ -65,6 +66,11 @@ def deletion_curve(rows, expected, seeds, label):
                                      - (rows.target_xg - rows.base_prediction) ** 2)
     if not np.isfinite(rows.delta_mse).all():
         raise ValueError(f'{label}: nonfinite deletion damage')
+    if lengths is not None:
+        if not lengths.index.equals(expected) or not lengths.between(1, 19).all():
+            raise ValueError('Invalid visible lengths')
+        visible = rows.join(lengths.rename('visible'), on=KEYS, validate='many_to_one').visible
+        rows = rows.loc[visible > rows.k]
     return rows.groupby(['seed', 'k']).delta_mse.mean().groupby('k').mean()
 
 
@@ -122,33 +128,52 @@ def build_summary_figure(
         raise ValueError('Expected frozen-holdout deletion scores for the aligned GRU')
     exact = project / shapley_results_name
     ig = project / ig_results_name
-    deletion_k = np.array(BUDGETS)
+    lengths = pd.read_parquet(project / 'data' / holdout_name / 'sequences_raw.parquet',
+                              columns=[*KEYS, 'n_events']).set_index(KEYS).sort_index().n_events - 1
+    counts = {k: int((lengths > k).sum()) for k in BUDGETS}
+    counts = {k: n for k, n in counts.items() if n}
+    if not counts or (require_exact and len(counts) != len(BUDGETS)):
+        raise ValueError('Insufficient nonempty sequences after deletion')
+    sensitivity = exact.parent / 'sensitivity'
+    use_exact = require_exact or sensitivity.exists()
+    if use_exact:
+        manifest = sensitivity / 'input_sha256.json'
+        if not manifest.exists():
+            raise ValueError('Run football_attention.tasks.sensitivity before plotting exact Shapley')
+        hashes = json.loads(manifest.read_text())
+        inputs = [project / 'data' / ds / 'sequences_raw.parquet' for ds in ('development', holdout_name)]
+        inputs += [frozen / 'faithful' / aligned / f'seed_{s}/model.pt' for s in seeds]
+        for path in inputs:
+            if file_hash(path) != hashes.get(str(path.relative_to(project))):
+                raise ValueError(f'Stale sensitivity results for {path}')
     methods = [
         ('attention', 'Attention', 'o', '#4e79a7'),
         ('recency', 'Recency', 's', '#f28e2b'),
         ('gradient_x_input', r'Gradient $\times$ input', '^', '#59a14f'),
     ]
-    if require_exact or exact.exists():
+    if use_exact:
         shapley_method = ('exact_shapley', 'Exact Shapley', 'D', '#116637')
     else:
         shapley_method = ('permutation_shapley', 'Permutation Shapley', 'D', '#e15759')
-    methods += [shapley_method, ('integrated_gradients', 'Integrated gradients', 'v', '#1F3A93'),
-                ('random', 'Random', 'x', '#606060')]
+    methods += [('integrated_gradients', 'Integrated gradients', 'v', '#1F3A93'), shapley_method,
+                ('random', 'Random', 'X', '#606060')]
     curves = {}
     for method, *_ in methods:
         if method == 'exact_shapley':
-            rows = pd.concat([pd.read_parquet(exact / period / f'seed_{s}/deletion.parquet').assign(seed=s)
+            rows = pd.concat([pd.read_parquet(sensitivity / period / f'seed_{s}/deletion.parquet')
                               for s in seeds])
-        elif method == 'integrated_gradients' and ig.exists():
+            if set(rows.reference) != {'fitting_mean'}:
+                raise ValueError('Expected the fitting-mean Shapley reference')
+        elif method == 'integrated_gradients' and (ig / period).exists():
             rows = pd.concat([pd.read_parquet(ig / period / aligned / f'seed_{s}/deletion_predictions.parquet')
                               for s in seeds])
             if set(rows.method) != {method} or set(rows.model_type) != {aligned}:
                 raise ValueError('Unexpected IG deletion method or checkpoint')
         else:
             rows = base.loc[base.method.eq(method)]
-        curves[method] = deletion_curve(rows, expected, seeds, method)
+        curves[method] = deletion_curve(rows, expected, seeds, method, lengths)
     deletion = pd.DataFrame(curves)
-    scores = deletion.loc[deletion_k, [method for method, *_ in methods]]
+    scores = deletion.loc[list(counts), [method for method, *_ in methods]]
     if not np.isfinite(scores.to_numpy()).all():
         raise ValueError('The deletion results contain missing or nonfinite scores')
     plt.rcParams.update({
@@ -162,7 +187,7 @@ def build_summary_figure(
         'xtick.labelsize': 8,
         'ytick.labelsize': 8,
     })
-    fig, axes = plt.subplots(2, 1, figsize=(4.8, 4.65))
+    fig, axes = plt.subplots(2, 1, figsize=(4.8, 4.88))
     mse_axis, deletion_axis = axes
 
     y = np.arange(len(model_types), dtype=float)
@@ -191,7 +216,7 @@ def build_summary_figure(
     mse_axis.axvline(0.0, color='#5A5A5A', linewidth=0.7, linestyle='--')
     mse_axis.set_title('(a) Prediction error relative to full-buildup boosting',
                        loc='left', fontsize=8.5, fontweight='bold', y=1.24, pad=2)
-    deletion_axis.set_title('(b) Effect of deleting ranked events on the holdout',
+    deletion_axis.set_title('(b) Holdout deletion with at least one event remaining',
                             loc='left', fontsize=8.5, fontweight='bold', pad=6)
     mse_axis.set_yticks(y, model_labels)
     mse_axis.invert_yaxis()
@@ -215,26 +240,24 @@ def build_summary_figure(
     )
     mse_axis.grid(axis='x', linewidth=0.35, alpha=0.35)
 
-    for method, label, marker, color in methods:
-        style = {'integrated_gradients': '-.', 'random': '--'}.get(method, '-')
-        deletion_axis.plot(deletion_k, scores[method], marker=marker, linestyle=style,
-                           linewidth=1.2, markersize=4, label=label, color=color)
-    deletion_axis.set_xticks(deletion_k)
-    deletion_axis.set_xlabel(r'Deleted events ($k$)')
-    deletion_axis.set_ylabel('Increase in MSE')
-    deletion_max = scores.to_numpy().max()
-    deletion_axis.set_ylim(0, 1.35 * deletion_max)
-    deletion_axis.legend(
-        frameon=False,
-        loc='upper left',
-        bbox_to_anchor=(0.08, 0.985),
-        borderaxespad=0.0,
-        ncol=2,
-        columnspacing=0.8,
-        handletextpad=0.4,
-    )
-    deletion_axis.grid(linewidth=0.35, alpha=0.35)
-
+    scores.assign(n=pd.Series(counts)).to_csv(output.with_suffix('.csv'))
+    ticks = np.arange(len(counts))
+    for i, (method, label, marker, color) in enumerate(methods):
+        deletion_axis.scatter(ticks + (i - 2.5) * .092, 1000 * scores[method], s=24, marker=marker,
+                              color=color, label=label, zorder=4, linewidths=.5)
+    for x in ticks[1:] - .5:
+        deletion_axis.axvline(x, ymax=.76, color='#bbbbbb', linewidth=.45)
+    deletion_axis.set_xticks(ticks, [f'$k={k}$  ($n={n:,}$)' for k, n in counts.items()])
+    deletion_axis.set_xlim(-.46, len(ticks) - .54)
+    low = min(0, scores.to_numpy().min() * 1100)
+    high = max(15.5, scores.to_numpy().max() * 1400 - low * .4)
+    deletion_axis.set_ylim(low, high)
+    if low == 0 and high == 15.5:
+        deletion_axis.set_yticks([0, 3, 6, 9, 12])
+    deletion_axis.set_ylabel(r'Increase in MSE ($\times 10^{-3}$)')
+    deletion_axis.legend(frameon=False, loc='upper center', bbox_to_anchor=(.5, 1.02),
+                         borderaxespad=0, ncol=3, columnspacing=1, handlelength=1.0, handletextpad=.3)
+    deletion_axis.grid(axis='y', linewidth=.35, alpha=.45)
     for axis in axes:
         axis.spines['top'].set_visible(False)
         axis.spines['right'].set_visible(False)

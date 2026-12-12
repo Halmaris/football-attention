@@ -163,8 +163,8 @@ and plots reuse those predictions alongside the new holdout.
 Use `evaluate-holdout --name <name> --dry-run` to inspect the commands, or
 `--stages ...` to resume selected stages in dependency order. Bootstrap uses
 10,000 replicates. The explanations stage computes a 64-permutation Shapley
-comparison. For the manuscript's Table 3 Shapley rows and Figure 2, complete
-the exact calculation below before rendering the figures.
+comparison. For the manuscript's Table 3 Shapley rows and Figure 2, run
+the exact calculation and the sensitivity analysis below before plotting.
 New outputs are written only to `local/run/results/<name>/`; the final marker is
 `reevaluation_complete.json`. Input/checkpoint hashes, evaluation settings and
 software versions prevent reuse of stale results. Do not use the regular `run`
@@ -280,32 +280,76 @@ subset. The seed–sequence results, selection, length-specific summaries and
 input hashes are written into the chosen output directory. Both commands run
 on CPU. Use `--help` to select nondefault paths.
 
-### Reproduce the full-cohort Shapley analysis
+### Reproduce the revised diagnostics from saved models
 
-After the named holdout evaluation above, run from the repository root:
+Run from the checkout after the development and named holdout evaluations,
+including alignment and explanations. The commands below use the five frozen
+aligned GRUs, the saved matched-control scores and the two boosting baselines.
+They perform no fitting or tuning.
+
+First, enumerate all event subsets **once**. Skip this command if the matching
+`shapley_exact` directory already contains both periods and `input_sha256.json`.
 
 ```sh
 snapshot=holdout-2026-12-07
 python scripts/full_shapley.py --project-dir local/run \
   --prepared development "$snapshot" \
   --output "local/run/results/$snapshot/shapley_exact"
+```
+
+The exact enumeration stores signed contributions for the fully masked
+reference. The next step verifies data and checkpoint hashes, then changes
+only the empty coalition to the training plus validation mean. For a sequence
+of length T, add (masked prediction − fitting mean) / T to every signed value
+before taking absolute magnitudes. No second enumeration is needed.
+
+The current pipeline uses adaptive IG. For legacy IG caches, run the standalone
+IG audit above with `--prepared development "$snapshot"` and
+`--output "local/run/results/$snapshot/review_ig"` before the sensitivity step.
+An audit for a period takes precedence over that period's original IG files.
+
+```sh
+snapshot=holdout-2026-12-07
+python -m football_attention.tasks.sensitivity --work-dir local/run \
+  --holdout-name "$snapshot"
 python -m football_attention.plots --work-dir local/run \
   --holdout-name "$snapshot" --require-exact
 ```
 
-The first command evaluates every event subset for the five saved aligned GRUs
-on the development test and the selected holdout. Use an empty output directory.
-Read the three Table 3 Shapley estimates and paired intervals per period from
-`shapley_exact/table3_shapley.csv`. The updated Figure 2 is
-`local/run/results/holdout-2026-12-07/figures/summary.pdf`.
+For the optional Bundesliga comparison, add `--league-name bundesliga` to
+the sensitivity command **before** running it. Supply the separate nonempty
+cross-league sequences in `data/bundesliga/sequences_raw.parquet` and frozen
+evaluations in `results/bundesliga/holdout/predictions.parquet` and
+`results/bundesliga/explanations/frozen_holdout/deletion_predictions.parquet`
+under the work directory. Use the same prepared schema, model labels and
+checkpoints as for the Polish test. Germany contributes only location and
+deletion checks here. The temporal holdout stays separate.
 
-Panel (a) uses the per-sequence predictions and the manuscript's paired match
-and seed bootstrap (10,000 replicates). Panel (b) uses per-sequence deletion
-scores for the same holdout and checkpoints. The explanations stage computes
-adaptive-quadrature IG. To rerun the standalone IG audit, supply
-`--prepared development "$snapshot"` and
-`--output "local/run/results/$snapshot/review_ig"` to
-`python -m football_attention.tasks.review_ig --project-dir local/run`.
-The plot reads that audit if available. It checks match and sequence identifiers
-for every seed, method and deletion budget. The publication command requires
-exact Shapley scores and fails if they are missing.
+Under `local/run/results/<snapshot>/sensitivity/`:
+
+- Table 3 uses `diagnostics.csv`. The prefixes `adjusted` and `native` indicate
+  the fitting mean and the fully masked prediction, respectively. Suffixes
+  `att` and `rec` denote agreement with attention and recency. The paired gap is
+  attention minus recency, except `alignment_gap` (aligned minus matched
+  occlusion agreement). `changed` measures how often the top event changes.
+  Rank comparisons require at least three actions and nonconstant scores.
+  See `seeds.csv` and `reference.csv` for seed effects and empty-input values.
+- Table 5B uses `nonempty_deletion.csv` for attention minus comparator damage
+  among shots with more than k visible actions. The empty share is the fraction
+  of total attention damage attributable to fully emptied sequences. Table 3
+  retains all shots in its deletion contrasts.
+- Table 5C uses `location.csv`. The last event endpoint and the withheld shot
+  start are compared after preprocessing, solely to define reporting strata.
+  Gains are last-event minus full-buildup MSE. The difference between strata
+  uses the same 10,000 resampled match sets. Multiply MSE differences by 1,000
+  for the table.
+- `player_check.csv` and `player_summary.csv` hold the original eligible player
+  set fixed when excluding completely masked sequences. `early_events.csv`
+  counts agreement on a top action outside the last two after averaging seeds.
+
+Figure 2 is `figures/summary.pdf` beside the sensitivity directory. Panel (a)
+uses paired match and seed resampling. Panel (b) checks all sequence IDs
+before restricting each budget to shots retaining at least one event.
+`figures/summary.csv` contains the unscaled panel (b) means and denominators.
+The publication command requires fitting-mean deletion scores. Preserve the
+existing sensitivity directory by moving it aside before repeating the run.

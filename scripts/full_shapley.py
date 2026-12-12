@@ -1,7 +1,6 @@
-"""Compute exact Shapley diagnostics from all evaluation sequences and saved aligned GRUs.
+"""Enumerate exact Shapley values using the fully masked reference.
 
-From an installed football-attention checkout:
-    python scripts/full_shapley.py --project-dir local/run --output local/run/results/shapley_exact
+Run football_attention.tasks.sensitivity next for the fitting-mean reference.
 """
 from __future__ import annotations
 
@@ -89,7 +88,6 @@ def main():
     pd.DataFrame(estimates).to_csv(out/'table3_shapley.csv',index=False)
     curves = pd.concat(curves,ignore_index=True)
     curves.to_csv(out/'deletion_by_seed.csv',index=False)
-    curves[curves.dataset.eq('frozen_holdout')].groupby('k',as_index=False).delta_mse.mean().to_csv(out/'figure2_shapley.csv',index=False)
     (out/'input_sha256.json').write_text(json.dumps(inputs,indent=2)+'\n')
 
 
