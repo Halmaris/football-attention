@@ -11,7 +11,14 @@ from .train import PredictionMetrics, prediction_metrics
 from .variants import transform_sequence
 
 
-def sequence_features(row: pd.Series, variant: str) -> dict[str, float]:
+SPATIAL_VARIANTS = ('endpoint', 'omit_one', 'omit_two', 'nonspatial')
+
+
+def sequence_features(
+    row: pd.Series, variant: str, *, spatial: str | None = None,
+) -> dict[str, float]:
+    if spatial is not None and (variant != 'pre_shot' or spatial not in SPATIAL_VARIANTS):
+        raise ValueError('Spatial variants require pre-shot inputs')
     sequence = transform_sequence(row, variant)
     n_tokens = len(sequence['player_id'])
     features: dict[str, float] = {
@@ -19,15 +26,30 @@ def sequence_features(row: pd.Series, variant: str) -> dict[str, float]:
         'n_unique_players': float(len(set(sequence['player_id']).difference({-1}))),
     }
     if not n_tokens:
+        if spatial:
+            raise ValueError('No visible buildup')
         return features
 
     continuous = np.asarray(sequence['continuous'], dtype=float)
+    if spatial == 'endpoint':
+        return {'end_x_last': continuous[-1, 2], 'end_y_last': continuous[-1, 3]}
+    omit = {'omit_one': 1, 'omit_two': 2}.get(spatial, 0)
     feature_names = ['start_x', 'start_y', 'end_x', 'end_y', 'delta_time']
     for index, name in enumerate(feature_names):
+        if index < 4 and spatial == 'nonspatial':
+            continue
         values = continuous[:, index]
+        if index < 4 and omit:
+            values = values[:-omit]
+            if not len(values):
+                # Keep short sequences. The booster handles missing summaries natively.
+                for stat in ('mean', 'std', 'max'):
+                    features[f'{name}_{stat}'] = np.nan
+                continue
+        else:
+            features[f'{name}_last'] = float(values[-1])
         features[f'{name}_mean'] = float(values.mean())
         features[f'{name}_std'] = float(values.std())
-        features[f'{name}_last'] = float(values[-1])
         features[f'{name}_max'] = float(values.max())
     for event_type in sequence['type_name']:
         key = f'type_count={event_type}'

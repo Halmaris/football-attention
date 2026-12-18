@@ -172,5 +172,43 @@
       "l2_regularization": 0.2547024757294095,
       "max_bins": 127
     }
+  },
+  "spatial_boosting": {
+    "endpoint": {
+      "learning_rate": 0.01007249426807873,
+      "max_iter": 600,
+      "max_leaf_nodes": 15,
+      "max_depth": 3,
+      "min_samples_leaf": 40,
+      "l2_regularization": 0.002361735859260174,
+      "max_bins": 63
+    },
+    "omit_one": {
+      "learning_rate": 0.04307629834607431,
+      "max_iter": 250,
+      "max_leaf_nodes": 15,
+      "max_depth": null,
+      "min_samples_leaf": 80,
+      "l2_regularization": 0.2045711858973991,
+      "max_bins": 127
+    },
+    "omit_two": {
+      "learning_rate": 0.03845977234723217,
+      "max_iter": 500,
+      "max_leaf_nodes": 7,
+      "max_depth": 5,
+      "min_samples_leaf": 10,
+      "l2_regularization": 7.769073671961126,
+      "max_bins": 127
+    },
+    "nonspatial": {
+      "learning_rate": 0.011134602312137596,
+      "max_iter": 600,
+      "max_leaf_nodes": 31,
+      "max_depth": 5,
+      "min_samples_leaf": 80,
+      "l2_regularization": 0.003250518438649212,
+      "max_bins": 127
+    }
   }
 }

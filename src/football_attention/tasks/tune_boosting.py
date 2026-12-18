@@ -12,7 +12,9 @@ from optuna.trial import FrozenTrial, TrialState
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.feature_extraction import DictVectorizer
 
-from football_attention.baselines import feature_matrix, last_event_feature_matrix
+from football_attention.baselines import (
+    SPATIAL_VARIANTS, feature_matrix, last_event_feature_matrix, sequence_features,
+)
 
 
 REPRESENTATIONS = ('full_summary', 'last_pre_shot_event')
@@ -57,6 +59,9 @@ def representation_features(
         return feature_matrix(rows, 'pre_shot')
     if representation == 'last_pre_shot_event':
         return last_event_feature_matrix(rows)
+    if representation in SPATIAL_VARIANTS:
+        return [sequence_features(row, 'pre_shot', spatial=representation)
+                for _, row in rows.iterrows()]
     raise ValueError(f'Unknown representation: {representation}')
 
 

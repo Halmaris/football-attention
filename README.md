@@ -353,3 +353,61 @@ before restricting each budget to shots retaining at least one event.
 `figures/summary.csv` contains the unscaled panel (b) means and denominators.
 The publication command requires fitting-mean deletion scores. Preserve the
 existing sensitivity directory by moving it aside before repeating the run.
+
+### Spatial sensitivity of histogram boosting (Table 6)
+
+From the repository root, use the prepared development and next-season
+sequences. Add the optional Bundesliga snapshot using the same schema. This
+standalone command needs no neural checkpoints or previous predictions.
+
+```sh
+python -m football_attention.tasks.spatial --work-dir local/run \
+  --holdout-name holdout-2026-12-07 --league-name bundesliga
+```
+
+Omit `--league-name bundesliga` for the two Polish tests. Without a named
+snapshot, the command uses `data/holdout/sequences_raw.parquet`. The default
+uses the four fixed settings in `configs/frozen.json` under `spatial_boosting`
+and the two original controls under `classical_models`. All six boosters are
+refitted on training plus validation matches (seed 42) and evaluated unchanged
+on the same test sequences. The target shot never enters a feature vector.
+
+| Variant | Inputs |
+| --- | --- |
+| `full` | Full pre-shot representation |
+| `last` | Final visible event with type, outcome, coordinates and time gap |
+| `endpoint` | Only the normalized end coordinates of the final visible event |
+| `omit_one` | All nonspatial inputs and spatial summaries excluding the final event |
+| `omit_two` | As above, excluding the final two events from spatial summaries |
+| `nonspatial` | All nonspatial inputs, without any coordinates |
+
+Both partial exclusions drop the four final coordinate values and recompute
+means, population standard deviations and maxima on the remaining prefix.
+An empty prefix yields twelve missing values handled by the booster. Event
+counts, identities of event types, outcomes and time features still use the
+entire visible buildup. No shot is dropped for a short prefix.
+
+To repeat the four Optuna searches, install the `hpo` extra and use a separate
+output directory. Each search uses the original boosting space and initial
+configuration, TPE seed 2027, model seed 1729 and validation MSE. The two
+controls retain their fixed settings. The original `tune-boosting` command
+covers those controls separately.
+
+```sh
+python -m football_attention.tasks.spatial --work-dir local/run \
+  --holdout-name holdout-2026-12-07 --league-name bundesliga \
+  --trials 100 --output local/run/results/holdout-2026-12-07/spatial_hpo
+```
+
+The default output is `local/run/results/<holdout-name>/spatial/`. Use a new
+directory for changed inputs or settings. Keep all generated files local.
+
+- `spatial_metrics.csv` gives MSE, MAE, R² and proportional MSE reduction
+  relative to the training plus validation mean.
+- `spatial_contrasts.csv` gives left minus right MSE and pointwise 95%
+  percentile intervals from 10,000 paired match draws. Shots have equal weight.
+  For Table 6B, select rows with `right=full`. Multiply MSE, differences and
+  interval endpoints by 1,000 for the table.
+- `columns.json`, `selected_parameters.json` and `protocol.json` record the refit
+  schema, settings and input hashes. Per-shot predictions stay in the local
+  `predictions.parquet` file. With tuning enabled, `hpo/` contains the studies.
